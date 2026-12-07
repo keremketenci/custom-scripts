@@ -11,6 +11,7 @@ A collection of ready-made scripts and setups. Each project lives in its own fol
 | [Deep Packet Inspection (DPI)](Deep%20Packet%20Inspection%20%28DPI%29) | Get past DPI blocks (e.g. the Discord block in Turkey) with zapret or GoodbyeDPI. Double-click installers, a settings menu for different internet providers, English / Turkish. | `zapret.zip` or `goodbyedpi.zip` from the newest **DPI bypass scripts** release | Windows 11 |
 | [Default Audio Device Guard](default-audio-device-guard) | Stops Windows from switching your default audio devices on its own. | `DefaultAudioDeviceGuard.zip` | Windows 10 / 11 |
 | [Discord Screen Share Echo Fix](discord-screenshare-echo-fix) | Fixes the echo viewers hear when you share your screen with sound in Discord while using a virtual audio mixer. | `DiscordScreenShareEchoFix.zip` | Windows 10 / 11 |
+| [NVIDIA Instant Replay Guard](nvidia-instant-replay-guard) | Turns NVIDIA Instant Replay back on after NVIDIA App turns it off on its own (e.g. after KeePassXC, Task Manager or protected video was open). | `InstantReplayGuard.zip` | Windows 10 / 11 |
 
 ## How to use
 

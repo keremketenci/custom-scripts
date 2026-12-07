@@ -11,6 +11,7 @@ Hazır script ve kurulumlardan oluşan bir koleksiyon. Her proje kendi klasörü
 | [Deep Packet Inspection (DPI)](Deep%20Packet%20Inspection%20%28DPI%29) | zapret ya da GoodbyeDPI ile DPI engellerini (örn. Türkiye'deki Discord engelini) aşar. Çift tıklamayla kurulum, farklı internet sağlayıcıları için ayar menüsü, İngilizce / Türkçe. | En yeni **DPI bypass scripts** sürümünden `zapret.zip` ya da `goodbyedpi.zip` | Windows 11 |
 | [Default Audio Device Guard](default-audio-device-guard) | Windows'un varsayılan ses cihazlarını kendi kendine değiştirmesini engeller. (README İngilizce) | `DefaultAudioDeviceGuard.zip` | Windows 10 / 11 |
 | [Discord Screen Share Echo Fix](discord-screenshare-echo-fix) | Sanal ses mikseri kullanırken Discord'da sesli ekran paylaşımında izleyenlerin duyduğu yankıyı düzeltir. (README İngilizce) | `DiscordScreenShareEchoFix.zip` | Windows 10 / 11 |
+| [NVIDIA Instant Replay Guard](nvidia-instant-replay-guard) | NVIDIA App'in kendi kendine kapattığı Instant Replay'i (örn. KeePassXC, Görev Yöneticisi ya da korumalı video açıldıktan sonra) tekrar açar. (README İngilizce) | `InstantReplayGuard.zip` | Windows 10 / 11 |
 
 ## Nasıl kullanılır
 

@@ -1,0 +1,111 @@
+# NVIDIA Instant Replay Guard
+
+Keeps NVIDIA Instant Replay (ShadowPlay) on.
+
+NVIDIA App turns Instant Replay off on its own whenever a window that blocks screen capture opens: password managers like KeePassXC, Task Manager, protected (DRM) video and similar. It doesn't turn it back on when that window is gone, so the next time you want to save a clip there is nothing to save. This script turns Instant Replay back on as soon as NVIDIA App allows it again.
+
+- One file, no extra tools, nothing to install besides the script itself
+- Uses NVIDIA App's own local control interface (its MCP server), no clicking or key presses
+- Respects your choice: turning the In-Game Overlay off in NVIDIA App means "leave it alone"
+- Runs hidden in the background and starts automatically at logon
+- Event driven: it waits for Windows and NVIDIA App to report a change instead of polling, so it uses no CPU while idle
+
+## Requirements
+
+- Windows 10 or Windows 11
+- Windows PowerShell 5.1 (built into Windows)
+- An NVIDIA graphics card with a recent [NVIDIA App](https://www.nvidia.com/en-us/software/nvidia-app/) that includes the local MCP server this script talks to (tested with NVIDIA App 11.0.9)
+- The In-Game Overlay turned on: NVIDIA App > **Settings** > **Features** > **In-Game Overlay**
+
+## Install
+
+1. Download `InstantReplayGuard.zip` from the newest **InstantReplayGuard** release on the [Releases](https://github.com/keremketenci/custom-scripts/releases) page. Before extracting, unblock it as described in [If Windows blocks the scripts](https://github.com/keremketenci/custom-scripts#if-windows-blocks-the-scripts), then extract it and keep the files together.
+2. Double-click `Setup.cmd`. It runs the script with `-ExecutionPolicy Bypass` for this one run only, so you don't have to change any PowerShell setting.
+3. The setup shows what NVIDIA App reports right now:
+   ```
+   NVIDIA App (http://127.0.0.1:13508/mcp)
+     Instant Replay: off
+     desktopCapture: True
+     ...
+
+   Registry (what the background task watches)
+     Instant Replay:   off
+     In-Game Overlay:  on
+   Install? (Y/n):
+   ```
+4. Confirm. The script copies itself to `%LOCALAPPDATA%\InstantReplayGuard`, creates a scheduled task named `InstantReplayGuard` and starts it. If Instant Replay is off, it is turned on right away.
+
+Done. From now on Instant Replay is turned back on whenever NVIDIA App turns it off, including after rebooting your PC.
+
+### After installing: you can delete the downloaded folder
+
+The install folder `%LOCALAPPDATA%\InstantReplayGuard` has everything the background task needs:
+
+- `InstantReplayGuard.ps1`: the copy the scheduled task runs
+- `Uninstall.cmd`: removes it again
+- `config.json`, `status.txt`: settings and what the task is doing right now
+
+Keep the downloaded folder only if you want to run the setup again later.
+
+## When it turns Instant Replay back on
+
+NVIDIA App writes the Instant Replay setting to the registry, also when it turns it off by itself. The script waits for that change, then:
+
+1. **A window that blocks screen capture is open** (e.g. KeePassXC, Task Manager): NVIDIA App won't keep Instant Replay on while it is, so the script doesn't ask yet. It waits until that window is **closed or hidden** (e.g. KeePassXC sent to the tray with its close button), then turns Instant Replay on within about a second. A window minimized to the taskbar still counts as open, NVIDIA App still refuses then.
+2. **Otherwise** it turns Instant Replay on right away (after half a second, so a burst of changes becomes one check).
+3. If NVIDIA App doesn't keep it on anyway (it accepts the request but turns Instant Replay off again within a second, e.g. for protected video that doesn't show up as such a window), the script doesn't keep retrying. It tries again when you **switch to another window**, **minimize** one, **unlock** your PC, **wake it from sleep**, **change the display setup** or **NVIDIA App starts**, at most once every 10 seconds.
+4. As soon as Instant Replay is on again, it stops listening to window events and only waits for the registry again.
+
+It also checks once when it starts (at logon), when you unlock your PC and when it wakes from sleep.
+
+## Turning Instant Replay off on purpose
+
+The script can't tell *why* Instant Replay was turned off: NVIDIA App writes the same setting for its own automatic switch-off, for **Alt+Shift+F10** and for the switch in the overlay (Alt+Z). So it turns it back on in all those cases, within about a second.
+
+To keep Instant Replay off for a while, use one of these:
+
+- **Turn the In-Game Overlay off** in NVIDIA App > Settings > Features. The script sees that and leaves Instant Replay alone until you turn the overlay on again. (Instant Replay can't run without the overlay anyway.)
+- Stop the task until the next logon: `Stop-ScheduledTask InstantReplayGuard`
+- Uninstall it.
+
+## Uninstall
+
+Double-click `Uninstall.cmd`. If you no longer have the downloaded folder, use the one in the install folder: press `Win + R`, paste `%LOCALAPPDATA%\InstantReplayGuard` and double-click `Uninstall.cmd` there.
+
+This removes the scheduled task and the installed files. Instant Replay stays as it is now.
+
+## Other options
+
+| Command | What it does |
+|---|---|
+| `-Status` | Shows what NVIDIA App reports, the registry values the task watches, and what the task is doing (with its recent log) |
+| `-Once` | Turns Instant Replay on once if it is off, then exits |
+| `-Run` | Background mode (what the scheduled task runs). Run it in a normal window to see the log |
+| `-McpUrl <url>` | NVIDIA App's MCP server address, if it isn't the default `http://127.0.0.1:13508/mcp`. Given to the setup, it is saved for the task |
+
+Run them from the install folder, e.g. press `Win + R`, paste `%LOCALAPPDATA%\InstantReplayGuard`, right-click an empty spot → **Open in Terminal**, then:
+
+```
+powershell -ExecutionPolicy Bypass -File .\InstantReplayGuard.ps1 -Status
+```
+
+## How it works
+
+The script uses embedded C# compiled at runtime with `Add-Type`:
+
+- **Controlling Instant Replay:** NVIDIA App runs a local [MCP](https://modelcontextprotocol.io) server at `http://127.0.0.1:13508/mcp` (only reachable from this PC). The script opens a session, reads `nvapp_overlay_get_status`, turns Instant Replay on with `nvapp_overlay_capture` (`toggle_instant_replay`, `enable: true`), reads the status again two seconds later to see if NVIDIA App kept it on, and closes the session. NVIDIA App allows only a few sessions at a time, so none is kept open. The script never turns Instant Replay off and never saves a clip.
+- **Noticing it was turned off:** NVIDIA App stores its settings in `HKCU\Software\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS`. The value `{1B1D3DAA-601D-49E5-8508-81736CA28C6D}` is 1 while Instant Replay is on and 0 while it is off, `IsShadowPlayEnabledUser` is 0 when the In-Game Overlay is turned off. The script asks Windows to signal it when that key changes (`RegNotifyChangeKeyValue`), so it doesn't read it over and over.
+- **Windows that block screen capture:** before asking NVIDIA App, it looks for a visible window with a display affinity set (`GetWindowDisplayAffinity`), the Windows feature these apps use to hide from screenshots and recordings. If there is one, it watches only that program's windows (`SetWinEventHook` for that process) to notice when they are closed or hidden.
+- **Trying again:** only while Instant Replay is off, window hooks (`SetWinEventHook`) report window switches and minimizing. A hidden window receives unlock, resume from sleep and display change messages, and a file watcher sees NVIDIA App writing `server.json` when its MCP server starts (e.g. at logon, when it wasn't reachable yet).
+- The scheduled task runs the script at logon as your user, through `conhost.exe --headless`, so no window is shown, even when Windows Terminal is the default terminal. The task has no time limit and restarts if the script fails.
+
+If a future NVIDIA App version renames the registry value, the script still works: it then asks NVIDIA App on every change of that registry key instead.
+
+## Troubleshooting
+
+- **Check that it is running:** run `-Status` (see above). `Task: Running` and a `State:` line mean it works. The recent log shows what it did, e.g. `Instant Replay was off, turned it back on`.
+- **Watch it work:** stop the task with `Stop-ScheduledTask InstantReplayGuard`. Then run the installed script with `-Run` in a normal PowerShell window and press Alt+Shift+F10 to turn Instant Replay off. You should see `Instant Replay was off, turned it back on`. Open KeePassXC (or another app that blocks screen capture) and you should see `... waiting for it to be closed or hidden`. Close the window and start the task again with `Start-ScheduledTask InstantReplayGuard`.
+- **`NVIDIA App is not running (or its MCP server is off)`:** start NVIDIA App, or update it if it is older than version 11. The task notices when it starts.
+- **`The In-Game Overlay is not running yet`:** NVIDIA App is running but the overlay isn't. Turn it on in NVIDIA App > Settings > Features > In-Game Overlay.
+- **It stays off and the log says a window of some program blocks screen capture:** that program has a window open, maybe minimized to the taskbar. Close it (or send it to the tray).
+- **`Too many active sessions`:** other programs that use NVIDIA App's MCP server (e.g. an AI assistant) have used up its sessions. NVIDIA App frees them after a while; the script tries again at the next window switch.

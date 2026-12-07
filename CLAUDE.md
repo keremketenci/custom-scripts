@@ -1,0 +1,72 @@
+# custom-scripts: rules for working on this repo
+
+Public GitHub repo, used by friends, strangers and as the owner's own backup. No "send it to me" or other personal wording anywhere. Each top-level folder is an independent project, published as its own release zip. Private details about the owner's machine live in `CLAUDE.local.md` (gitignored).
+
+## Line endings
+
+`.gitattributes` is `* -text`: every file is stored byte for byte. Batch files (`.cmd`/`.bat`) must have CRLF line endings.
+- When a script generates a `.cmd` file, it must write CRLF explicitly.
+- `sed -i` in Git Bash turns CRLF into LF. Rewrite `.cmd` files with `printf '...\r\n'` (or a CRLF-aware tool) instead of editing them with sed.
+
+## Scripts survive moving or deleting the download
+
+Every tool must keep working after it is installed, even if the user moves or deletes the downloaded folder. Build this in by default, don't ask.
+- On setup the script copies itself into its own install folder (`%LOCALAPPDATA%\<ToolName>`, or `C:\ProgramData\<name>` for admin/service tools like the DPI ones). The scheduled task or service runs that copy, never the downloaded file.
+- Config and runtime state live in the install folder, not next to the download.
+- Running Setup again from anywhere overwrites the installed copy. That is how updates work.
+
+## Installers ship an uninstaller
+
+Any script that installs itself must also put an `uninstall.cmd`/`Uninstall.cmd` in its install folder. The same goes for everything needed to use the installed thing later. For example, the zapret-global / goodbyedpi-global launchers (`run-*-global.bat` + `*-global.ps1`, plus the `language.txt` they read) are copied into the ProgramData folder too.
+
+**Why:** Users delete the downloaded script folder after installing. After that they can't uninstall or start global mode.
+
+**How:**
+- A batch file can't delete the folder it runs from. So when the uninstaller is opened from the install folder, it copies itself (and whatever it needs) to `%TEMP%`, runs `cd /d "%TEMP%"`, and relaunches with `start "" cmd /c ""<copy>""` (plain `start` uses `cmd /K` and leaves a window open). At the end it removes the temp copy with `(goto) 2>nul & rd /s /q "<tempdir>"`.
+- README (EN + TR where both exist): include an "After installing: you can delete the downloaded folder" part that lists what's in the install folder (uninstaller, launchers). The uninstall section points to the install folder's uninstaller first.
+
+## Double-click Setup/Uninstall launchers for PowerShell tools
+
+Every PowerShell tool ships `Setup.cmd` (runs the setup) and `Uninstall.cmd` (runs it with `-Uninstall`) next to the `.ps1`. Each calls `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0<Script>.ps1"` and ends with `pause`, so messages stay visible. The README tells users to double-click them instead of typing commands.
+
+**Why:** Users should never have to change their execution policy.
+
+Unblocking downloaded files (Smart App Control / Mark of the Web) is explained only in the main README's "If Windows blocks the scripts" section. Tool READMEs link to it and don't repeat the steps.
+
+## Deep Packet Inspection (DPI): zapret + GoodbyeDPI
+
+Custom scripts live in `zapret/custom-files` and `goodbyedpi/{turkey,valdik}/custom-files`, each tool with `README.md` + `README.tr.md`. README links use `Deep%20Packet%20Inspection%20%28DPI%29` (scripts are tested with spaces and parentheses in the path).
+
+- **Two modes per tool:** `<tool>-custom` (auto-start service, site list) and `<tool>-global` (demand service, started by `run-*-global.bat` -> `*-global.ps1`, stops when the window closes). Services run from copies in `C:\ProgramData\<service>`.
+- **Only one tool per mode:** zapret and GoodbyeDPI both use WinDivert, and running both double-processes traffic. Each create script fully removes the other tool's same-mode service and its ProgramData folder (`:removesvc`). turkey/valdik share service names, so they replace each other. Global scripts pause both `zapret-custom` and `goodbyedpi-custom` and refuse to start while the other tool's global mode is running.
+- **Keep changes symmetric** across zapret and both GoodbyeDPI variants. turkey/valdik `custom-files` are identical except `select-profile.cmd`.
+- **Bilingual scripts:** `select-language.cmd` (asked by the create scripts, saved to `language.txt`, default English) holds all `M_*` messages, Turkish ones in ASCII. Remove scripts and the global `.ps1` read the saved language. Everything except `README.tr.md` prose is English.
+- **ISP-specific settings** live in `select-profile.cmd` (numbered menu, saved to `profile.txt`, sets `PROFILE_ARGS`).
+- **Upstream-version robustness:** wildcard copies, `goodbyedpi.exe` searched one folder down, zapret validates with `winws --dry-run` before touching services (works without admin), missing filter files skipped, a RUNNING check after start. Helper `.cmd` files guard against double-click via `DPI_CALLER`. Scripts self-elevate via an `fltmc` check.
+- Site lists hold parent domains only (both tools match subdomains, verified in the GoodbyeDPI source).
+- Zapret menu options come from blockcheck results. valdik (GoodbyeDPI 0.2.2) only supports modes -1..-6.
+
+### Never stop the WinDivert 2.x driver
+
+Don't add `sc stop WinDivert` to the scripts. Stopping the WinDivert 2.x driver while winws uses it doesn't fail. Instead, the driver hangs in STOP_PENDING and no winws can start again (service error 5) until the PC restarts.
+
+- The driver stays loaded until reboot after uninstalling. The remove scripts leave the locked `WinDivert64.sys` behind and show M_RD_FAIL ("restart and delete it"). That is the intended, safe behavior.
+- Removing a WinDivert driver service that is STOPPED and not running (`:cleardriver` in the zapret create scripts) is safe and tested.
+- `sc stop WinDivert1.4` for GoodbyeDPI 0.2.2 (valdik) is a separate, older driver. It stays loaded and locks its folder, so service removal/overwrite stops it first.
+
+### TTL-based fakes break traffic inside VPN tunnels
+
+winws also processes traffic inside a VPN tunnel (e.g. AmneziaWG). With fake TTL settings, the fake packets can reach the destination server when the VPN server is close to it (e.g. near Cloudflare). Then Discord fails over the VPN but works without it.
+
+- For "works without VPN, breaks with VPN" reports, suspect TTL-based fakes first. `md5sig` and `badseq` are safe inside tunnels.
+- `--wf-iface=<ifIndex>` also fixes it, but it ties zapret to one adapter.
+- TTL 5 suits Türk Telekom and most ISPs. TTL 7 is the Superonline option.
+
+### Testing
+
+The owner doesn't want to test by hand. Run the end-to-end tests yourself (one UAC click, run elevated through a temporary harness; use `ping` instead of `timeout` when stdin is redirected). Afterwards restore the owner's installed services (see `CLAUDE.local.md`).
+
+## NVIDIA Instant Replay Guard
+
+- NVIDIA App's MCP server (`http://127.0.0.1:13508/mcp`, hosted by the AIUser `nvcontainer.exe`) allows only a few sessions and keeps idle ones for well over 30 minutes. Every test call must close its session with `DELETE`, or the server answers "Too many active sessions". It also rate-limits tool calls.
+- NVIDIA App turns Instant Replay off while a visible window with a display affinity (`WDA_EXCLUDEFROMCAPTURE`) exists, minimized ones included; hidden ones (tray) don't count. It accepts `enable: true` meanwhile and flips it back off within ~0.5 s.

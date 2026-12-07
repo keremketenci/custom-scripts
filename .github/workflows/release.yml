@@ -1,6 +1,7 @@
 # Publishes a release with the zip of one project when its tag is pushed:
 #   discord-screenshare-echo-fix-v1.0.0  ->  DiscordScreenShareEchoFix.zip
 #   default-audio-device-guard-v1.0.0    ->  DefaultAudioDeviceGuard.zip
+#   nvidia-instant-replay-guard-v1.0.0   ->  InstantReplayGuard.zip
 #   dpi-v1.0.0                           ->  zapret.zip + goodbyedpi.zip
 # To update a release without a new version, move its tag and push it again:
 #   git tag -f dpi-v1.0.0 && git push -f origin dpi-v1.0.0
@@ -12,6 +13,7 @@ on:
     tags:
       - 'discord-screenshare-echo-fix-v*'
       - 'default-audio-device-guard-v*'
+      - 'nvidia-instant-replay-guard-v*'
       - 'dpi-v*'
 
 permissions:
@@ -39,6 +41,12 @@ jobs:
             default-audio-device-guard-v*)
               name="DefaultAudioDeviceGuard"
               dir="default-audio-device-guard"
+              git archive --format=zip --prefix="$name/" -o "dist/$name.zip" "HEAD:$dir"
+              download="\`$name.zip\`"
+              ;;
+            nvidia-instant-replay-guard-v*)
+              name="InstantReplayGuard"
+              dir="nvidia-instant-replay-guard"
               git archive --format=zip --prefix="$name/" -o "dist/$name.zip" "HEAD:$dir"
               download="\`$name.zip\`"
               ;;
