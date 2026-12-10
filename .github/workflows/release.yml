@@ -5,7 +5,8 @@
 #   dpi-v1.0.0                           ->  zapret.zip + goodbyedpi.zip
 # To update a release without a new version, move its tag and push it again:
 #   git tag -f dpi-v1.0.0 && git push -f origin dpi-v1.0.0
-# The newest release of each project gets "(latest)" in its title (see the last step).
+# Releases are published as pre-releases, so GitHub's single repository-wide "Latest" label isn't
+# given to one project. The newest release of each project gets "(latest)" in its title instead.
 # git archive packs the files byte for byte, so the .cmd files keep their CRLF line endings.
 name: Release
 
@@ -90,11 +91,12 @@ jobs:
           name: ${{ steps.build.outputs.title }}
           body_path: dist/notes.md
           files: dist/*.zip
+          # GitHub marks one release of the whole repository as "Latest", but this repository holds
+          # several projects. Pre-releases never get that label.
+          prerelease: true
           make_latest: false
 
-      # GitHub has only one "Latest" release per repository, but this repository holds several
-      # projects. Each project marks its own newest release with "(latest)" in the title, and the
-      # repository-wide Latest goes to the release just published if it is the newest of its project.
+      # Each project marks its own newest release (by version) with "(latest)" in the title.
       - name: Mark the newest release of this project
         env:
           GH_TOKEN: ${{ github.token }}
@@ -111,4 +113,3 @@ jobs:
             [ "$t" = "$newest" ] && want="$base (latest)"
             if [ "$title" != "$want" ]; then gh release edit "$t" --repo "$repo" --title "$want"; fi
           done
-          if [ "$GITHUB_REF_NAME" = "$newest" ]; then gh release edit "$GITHUB_REF_NAME" --repo "$repo" --latest; fi
