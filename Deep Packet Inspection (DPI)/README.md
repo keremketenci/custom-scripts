@@ -30,7 +30,7 @@ Both tools come with the same set of scripts:
 
 ## Quick start
 
-1. Open [Releases](https://github.com/keremketenci/custom-scripts/releases) and download `zapret.zip` or `goodbyedpi.zip` from the newest **DPI bypass scripts** release. You only need one; not sure → zapret. Before extracting, unblock the zip as described in [If Windows blocks the scripts](https://github.com/keremketenci/custom-scripts#if-windows-blocks-the-scripts) in the main README, then extract it.
+1. Open the [DPI bypass scripts releases](https://github.com/keremketenci/custom-scripts/releases?q=DPI+bypass+scripts&expanded=true) and download `zapret.zip` or `goodbyedpi.zip` from the one marked **(latest)**. You only need one; not sure → zapret. Before extracting, unblock the zip as described in [If Windows blocks the scripts](https://github.com/keremketenci/custom-scripts#if-windows-blocks-the-scripts) in the main README, then extract it.
 2. Open the extracted [zapret](zapret) or [goodbyedpi](goodbyedpi) folder and follow its README. In short: copy `custom-files` into the tool's folder and double-click `service_custom_create.cmd`.
 
 ## Folder layout

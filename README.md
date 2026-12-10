@@ -8,14 +8,14 @@ A collection of ready-made scripts and setups. Each project lives in its own fol
 
 | Project | What it does | Download | Platform |
 |---|---|---|---|
-| [Deep Packet Inspection (DPI)](Deep%20Packet%20Inspection%20%28DPI%29) | Get past DPI blocks (e.g. the Discord block in Turkey) with zapret or GoodbyeDPI. Double-click installers, a settings menu for different internet providers, English / Turkish. | `zapret.zip` or `goodbyedpi.zip` from the newest **DPI bypass scripts** release | Windows 11 |
-| [Default Audio Device Guard](default-audio-device-guard) | Stops Windows from switching your default audio devices on its own. | `DefaultAudioDeviceGuard.zip` | Windows 10 / 11 |
-| [Discord Screen Share Echo Fix](discord-screenshare-echo-fix) | Fixes the echo viewers hear when you share your screen with sound in Discord while using a virtual audio mixer. | `DiscordScreenShareEchoFix.zip` | Windows 10 / 11 |
-| [NVIDIA Instant Replay Guard](nvidia-instant-replay-guard) | Turns NVIDIA Instant Replay back on after NVIDIA App turns it off on its own (e.g. after KeePassXC, Task Manager or protected video was open). | `InstantReplayGuard.zip` | Windows 10 / 11 |
+| [Deep Packet Inspection (DPI)](Deep%20Packet%20Inspection%20%28DPI%29) | Get past DPI blocks (e.g. the Discord block in Turkey) with zapret or GoodbyeDPI. Double-click installers, a settings menu for different internet providers, English / Turkish. | [`zapret.zip` or `goodbyedpi.zip`](https://github.com/keremketenci/custom-scripts/releases?q=DPI+bypass+scripts&expanded=true) | Windows 11 |
+| [Default Audio Device Guard](default-audio-device-guard) | Stops Windows from switching your default audio devices on its own. | [`DefaultAudioDeviceGuard.zip`](https://github.com/keremketenci/custom-scripts/releases?q=DefaultAudioDeviceGuard&expanded=true) | Windows 10 / 11 |
+| [Discord Screen Share Echo Fix](discord-screenshare-echo-fix) | Fixes the echo viewers hear when you share your screen with sound in Discord while using a virtual audio mixer. | [`DiscordScreenShareEchoFix.zip`](https://github.com/keremketenci/custom-scripts/releases?q=DiscordScreenShareEchoFix&expanded=true) | Windows 10 / 11 |
+| [NVIDIA Instant Replay Guard](nvidia-instant-replay-guard) | Turns NVIDIA Instant Replay back on after NVIDIA App turns it off on its own (e.g. after KeePassXC, Task Manager or protected video was open). | [`InstantReplayGuard.zip`](https://github.com/keremketenci/custom-scripts/releases?q=InstantReplayGuard&expanded=true) | Windows 10 / 11 |
 
 ## How to use
 
-1. Open [Releases](https://github.com/keremketenci/custom-scripts/releases) and download the zip of the project you need from its newest release (see the table above). Each zip contains only that project.
+1. Click the zip of the project you need in the **Download** column above. It opens that project's releases; download the zip from the one marked **(latest)**. Each zip contains only that project.
 2. Before extracting, right-click the zip → **Properties** → tick **Unblock** → **OK** (see [below](#if-windows-blocks-the-scripts)), then extract it.
 3. Follow the README inside the extracted folder.
 

@@ -19,7 +19,7 @@ NVIDIA App turns Instant Replay off on its own whenever a window that blocks scr
 
 ## Install
 
-1. Download `InstantReplayGuard.zip` from the newest **InstantReplayGuard** release on the [Releases](https://github.com/keremketenci/custom-scripts/releases) page. Before extracting, unblock it as described in [If Windows blocks the scripts](https://github.com/keremketenci/custom-scripts#if-windows-blocks-the-scripts), then extract it and keep the files together.
+1. Download `InstantReplayGuard.zip` from the [InstantReplayGuard release](https://github.com/keremketenci/custom-scripts/releases?q=InstantReplayGuard&expanded=true) marked **(latest)**. Before extracting, unblock it as described in [If Windows blocks the scripts](https://github.com/keremketenci/custom-scripts#if-windows-blocks-the-scripts), then extract it and keep the files together.
 2. Double-click `Setup.cmd`. It runs the script with `-ExecutionPolicy Bypass` for this one run only, so you don't have to change any PowerShell setting.
 3. The setup shows what NVIDIA App reports right now:
    ```

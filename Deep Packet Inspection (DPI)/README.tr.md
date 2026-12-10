@@ -30,7 +30,7 @@ Windows 11'de DPI engellerini (örneğin Türkiye'deki Discord engelini) aşmak 
 
 ## Hızlı başlangıç
 
-1. [Releases](https://github.com/keremketenci/custom-scripts/releases) sayfasını aç ve en yeni **DPI bypass scripts** sürümünden `zapret.zip` ya da `goodbyedpi.zip`'i indir. Sadece birine ihtiyacın var; emin değilsen zapret. Çıkarmadan önce zip'in engelini ana README'deki [Windows scriptleri engellerse](https://github.com/keremketenci/custom-scripts/blob/main/README.tr.md#windows-scriptleri-engellerse) bölümünde anlatıldığı gibi kaldır, sonra zip'i çıkar.
+1. [DPI bypass scripts sürümlerini](https://github.com/keremketenci/custom-scripts/releases?q=DPI+bypass+scripts&expanded=true) aç ve **(latest)** yazan sürümden `zapret.zip` ya da `goodbyedpi.zip`'i indir. Sadece birine ihtiyacın var; emin değilsen zapret. Çıkarmadan önce zip'in engelini ana README'deki [Windows scriptleri engellerse](https://github.com/keremketenci/custom-scripts/blob/main/README.tr.md#windows-scriptleri-engellerse) bölümünde anlatıldığı gibi kaldır, sonra zip'i çıkar.
 2. Çıkan [zapret](zapret) ya da [goodbyedpi](goodbyedpi) klasörünü aç ve içindeki README'yi takip et. Kısaca: `custom-files` içindekileri aracın klasörüne kopyala ve `service_custom_create.cmd`'ye çift tıkla.
 
 ## Klasör yapısı
