@@ -69,4 +69,10 @@ The owner doesn't want to test by hand. Run the end-to-end tests yourself (one U
 ## NVIDIA Instant Replay Guard
 
 - NVIDIA App's MCP server (`http://127.0.0.1:13508/mcp`, hosted by the AIUser `nvcontainer.exe`) allows only a few sessions and keeps idle ones for well over 30 minutes. Every test call must close its session with `DELETE`, or the server answers "Too many active sessions". It also rate-limits tool calls.
-- NVIDIA App turns Instant Replay off while a visible window with a display affinity (`WDA_EXCLUDEFROMCAPTURE`) exists, minimized ones included; hidden ones (tray) don't count. It accepts `enable: true` meanwhile and flips it back off within ~0.5 s.
+- NVIDIA App turns Instant Replay off while a visible window with a display affinity (`WDA_EXCLUDEFROMCAPTURE` or `WDA_MONITOR`) exists; hidden ones (tray) don't count. Tested: normal, minimized, off-screen, 1x1, opacity 0, cloaked and on another virtual desktop all block. It accepts `enable: true` meanwhile and flips it back off within ~0.5 s.
+- The real reason is in `C:\ProgramData\NVIDIA Corporation\ShadowPlay\CaptureCore.log` (user-readable, rotates to `CaptureCore.old` every few MB): `NVFBC_ERROR_PROTECTED_CONTENT` and `Protected Content is running by PID: N`.
+- NVIDIA App can also refuse for things no window check sees (DRM video, capture stuck until a reboot). Every retry shows an "Instant Replay on / off" notification pair, so retries must back off (doubling up to 10 minutes), never retry at a fixed short interval.
+
+## Scheduled task scripts (conhost --headless)
+
+`Stop-ScheduledTask` (and End in Task Scheduler) only ends the `conhost.exe` the task started. The `powershell.exe` it started kept running while the task showed Ready. Every `-Run` mode therefore calls `ParentWatch.ExitWith(<conhost pid>)`, which exits the script when its conhost exits. New tools that use this task pattern need the same.

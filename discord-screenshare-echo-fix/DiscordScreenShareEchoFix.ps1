@@ -478,6 +478,30 @@ namespace WA
             }
         }
     }
+
+    // The scheduled task starts conhost.exe --headless, which starts PowerShell. Stop-ScheduledTask
+    // (and End in Task Scheduler) only ends conhost.exe, so the script leaves together with it.
+    public static class ParentWatch
+    {
+        public static void ExitWith(int parentPid)
+        {
+            System.Diagnostics.Process parent;
+            try
+            {
+                parent = System.Diagnostics.Process.GetProcessById(parentPid);
+                if (parent.StartTime > System.Diagnostics.Process.GetCurrentProcess().StartTime) parent = null; // PID reused
+            }
+            catch { parent = null; }
+            Thread t = new Thread(delegate ()
+            {
+                if (parent != null) parent.WaitForExit();
+                try { Watcher.Stop(); } catch { }
+                Environment.Exit(0);
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+    }
 }
 '@
 
@@ -633,6 +657,12 @@ if ($Run -or $Once) {
     if (-not $created) {
         Write-Host 'Another copy of this script is already running.'
         return
+    }
+
+    # Stop-ScheduledTask only ends the conhost.exe the task started: leave together with it.
+    $parentId = (Get-CimInstance Win32_Process -Filter "ProcessId = $PID" -ErrorAction SilentlyContinue).ParentProcessId
+    if ($parentId -and (Get-Process -Id $parentId -ErrorAction SilentlyContinue).ProcessName -eq 'conhost') {
+        [WA.ParentWatch]::ExitWith($parentId)
     }
 
     try {

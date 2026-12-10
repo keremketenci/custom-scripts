@@ -298,8 +298,8 @@ namespace IRG
 
     // NVIDIA App turns Instant Replay off while a window that blocks screen capture is open
     // (SetWindowDisplayAffinity: KeePassXC, Task Manager, some video players, ...), and refuses to turn it
-    // on until that window is closed or hidden. Minimized to the taskbar still counts; hidden (e.g. sent
-    // to the tray) doesn't.
+    // on until that window is closed or hidden. Minimized to the taskbar and cloaked (on another virtual
+    // desktop) still count; hidden (e.g. sent to the tray) doesn't.
     public static class CaptureBlockers
     {
         delegate bool EnumProc(IntPtr hwnd, IntPtr lp);
@@ -311,8 +311,6 @@ namespace IRG
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
         [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(IntPtr hwnd, out uint affinity);
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
-        [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
-        const int DWMWA_CLOAKED = 14;
 
         // The program name of the first such window, or null if there is none. pid: its process.
         public static string Find(out uint pid)
@@ -324,12 +322,9 @@ namespace IRG
             {
                 uint affinity, owner;
                 RECT r;
-                int cloaked;
                 if (!IsWindowVisible(h)) return true;
                 if (!GetWindowDisplayAffinity(h, out affinity) || affinity == 0) return true;
                 if (!IsIconic(h) && (!GetWindowRect(h, out r) || r.r <= r.l || r.b <= r.t)) return true;
-                // Cloaked: on another virtual desktop, or an app that is suspended in the background.
-                if (DwmGetWindowAttribute(h, DWMWA_CLOAKED, out cloaked, 4) == 0 && cloaked != 0) return true;
                 GetWindowThreadProcessId(h, out owner);
                 if (owner == self) return true;
                 foundPid = owner;
@@ -345,6 +340,73 @@ namespace IRG
         {
             uint pid;
             return Find(out pid);
+        }
+
+        // Whether the process still shows a window (minimized and on other virtual desktops included).
+        public static bool HasVisibleWindow(uint pid)
+        {
+            bool found = false;
+            EnumWindows(delegate (IntPtr h, IntPtr lp)
+            {
+                uint owner;
+                if (!IsWindowVisible(h)) return true;
+                GetWindowThreadProcessId(h, out owner);
+                found = owner == pid;
+                return !found;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        public static string ProcessName(uint pid)
+        {
+            try { using (System.Diagnostics.Process p = System.Diagnostics.Process.GetProcessById((int)pid)) return p.ProcessName; }
+            catch { return null; }
+        }
+    }
+
+    // NVIDIA App's capture log names the process whose protected content made it turn Instant Replay
+    // off ("Protected Content is running by PID: 1234"), also when that isn't a window it can see
+    // (e.g. DRM video in a browser). Only read after NVIDIA App refused, from where it was before.
+    public static class CaptureLog
+    {
+        static readonly string Path = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            @"NVIDIA Corporation\ShadowPlay\CaptureCore.log");
+        static readonly System.Text.RegularExpressions.Regex Pid =
+            new System.Text.RegularExpressions.Regex(@"Protected Content is running by PID: (\d+)");
+
+        public static long Length()
+        {
+            try { return new FileInfo(Path).Length; } catch { return -1; }
+        }
+
+        // The last process NVIDIA App blamed since the log had this length, or 0.
+        public static uint ProtectedPidSince(long from)
+        {
+            if (from < 0) return 0;
+            string text = Read(Path, from);
+            if (text == null)
+            {
+                // NVIDIA App started a new log meanwhile (CaptureCore.old is the previous one).
+                text = (Read(System.IO.Path.ChangeExtension(Path, ".old"), from) ?? "") + (Read(Path, 0) ?? "");
+            }
+            System.Text.RegularExpressions.MatchCollection m = Pid.Matches(text);
+            uint pid;
+            return m.Count > 0 && uint.TryParse(m[m.Count - 1].Groups[1].Value, out pid) ? pid : 0;
+        }
+
+        // From the given position to the end (at most the last 1 MB), or null if the file is shorter.
+        static string Read(string path, long from)
+        {
+            try
+            {
+                using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    if (f.Length < from) return null;
+                    f.Position = Math.Max(from, f.Length - (1 << 20));
+                    using (StreamReader r = new StreamReader(f)) return r.ReadToEnd();
+                }
+            }
+            catch { return ""; }
         }
     }
 
@@ -388,7 +450,7 @@ namespace IRG
         const uint WM_POWERBROADCAST = 0x0218, WM_WTSSESSION_CHANGE = 0x02B1, WM_APP_HOOK = 0x8001, WM_APP_BLOCKER = 0x8002;
         const int WTS_SESSION_UNLOCK = 0x8, PBT_APMRESUMESUSPEND = 0x7, PBT_APMRESUMEAUTOMATIC = 0x12;
         const uint EVENT_SYSTEM_FOREGROUND = 0x0003, EVENT_SYSTEM_MINIMIZESTART = 0x0016;
-        const uint EVENT_OBJECT_DESTROY = 0x8001, EVENT_OBJECT_HIDE = 0x8003, EVENT_OBJECT_CLOAKED = 0x8017;
+        const uint EVENT_OBJECT_DESTROY = 0x8001, EVENT_OBJECT_HIDE = 0x8003;
         const uint WINEVENT_OUTOFCONTEXT = 0x0000, WINEVENT_SKIPOWNPROCESS = 0x0002;
 
         // Kept in fields so the garbage collector doesn't free the callbacks Windows calls.
@@ -396,7 +458,7 @@ namespace IRG
         static readonly WinEventProc winEventProc = OnForeground;
         static readonly WinEventProc blockerProc = OnBlockerWindow;
         static readonly ManualResetEvent ready = new ManualResetEvent(false);
-        static IntPtr hwnd, hookForeground, hookMinimize, hookBlocker, hookBlockerCloak;
+        static IntPtr hwnd, hookForeground, hookMinimize, hookBlocker;
         static uint blockerPid;
         static Thread thread;
 
@@ -506,14 +568,12 @@ namespace IRG
             if (pid == 0) return;
             const uint flags = WINEVENT_OUTOFCONTEXT;
             hookBlocker = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, IntPtr.Zero, blockerProc, pid, 0, flags);
-            hookBlockerCloak = SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CLOAKED, IntPtr.Zero, blockerProc, pid, 0, flags);
             blockerPid = pid;
         }
 
         static void UnhookBlocker()
         {
             if (hookBlocker != IntPtr.Zero) { UnhookWinEvent(hookBlocker); hookBlocker = IntPtr.Zero; }
-            if (hookBlockerCloak != IntPtr.Zero) { UnhookWinEvent(hookBlockerCloak); hookBlockerCloak = IntPtr.Zero; }
             blockerPid = 0;
         }
 
@@ -542,7 +602,7 @@ namespace IRG
     //   Pending:    Instant Replay is off. Window switches, minimizing, display changes and NVIDIA App
     //               starting also wake it. While a window that blocks screen capture is open,
     //               nothing is sent to NVIDIA App; otherwise it tries to turn Instant Replay on
-    //               (at most every 10 seconds).
+    //               (at most every 10 seconds, less often while NVIDIA App keeps turning it off again).
     //   OverlayOff: the In-Game Overlay is turned off in NVIDIA App. Instant Replay is left alone.
     public static class Watcher
     {
@@ -557,12 +617,18 @@ namespace IRG
         };
 
         static readonly TimeSpan MinInterval = TimeSpan.FromSeconds(10);
+        // NVIDIA App can keep refusing for hours without a visible reason (e.g. its capture stopped
+        // working until a restart). Each refusal in a row doubles the pause, up to this, so it doesn't
+        // flash its "Instant Replay on / off" notifications every few seconds.
+        static readonly TimeSpan MaxInterval = TimeSpan.FromMinutes(10);
         // NVIDIA App accepts the request even when it won't keep Instant Replay on, and turns it off
         // again within about half a second. The result is only checked after this delay.
         static readonly TimeSpan ConfirmDelay = TimeSpan.FromSeconds(2);
         // Turned off again this soon after it was turned back on: NVIDIA App still refuses.
         // Wait for the next event instead of trying again right away.
-        static readonly TimeSpan RefusedWindow = TimeSpan.FromSeconds(15);
+        static readonly TimeSpan RefusedWindow = TimeSpan.FromSeconds(60);
+        // Turned off again within this time: counts as a refusal too. Staying on longer resets the count.
+        static readonly TimeSpan StableTime = TimeSpan.FromMinutes(10);
 
         static readonly AutoResetEvent wake = new AutoResetEvent(false);
         static readonly AutoResetEvent regChanged = new AutoResetEvent(false);
@@ -571,11 +637,41 @@ namespace IRG
         static string url, statusPath, mcpServerDir;
         static RegistryKey key;
         static FileSystemWatcher serverWatcher;
-        static int reasons, state = -1, lastReplay = -1, lastOverlay = -1;
-        static DateTime nextCheck = DateTime.MinValue, lastEnabled = DateTime.MinValue, stateSince;
+        static int reasons, state = -1, lastReplay = -1, lastOverlay = -1, refusals;
+        static DateTime lastCheck = DateTime.MinValue, lastEnabled = DateTime.MinValue, stateSince;
+        static long enableLogPos = -1;   // length of NVIDIA App's capture log before the last try
+        static uint blamedPid;            // the process NVIDIA App blamed for the last refusal
         static string lastNote;
         static volatile bool stop;
         static Thread thread;
+
+        // Earliest time NVIDIA App may be asked again: 10 s, doubled for each refusal in a row.
+        static TimeSpan Pause()
+        {
+            double s = MinInterval.TotalSeconds * Math.Pow(2, Math.Min(refusals, 16));
+            return TimeSpan.FromSeconds(Math.Min(s, MaxInterval.TotalSeconds));
+        }
+
+        static DateTime NextCheck { get { return lastCheck + Pause(); } }
+
+        static void Refused(string what)
+        {
+            refusals++;
+            if (refusals > 1) what += " (" + refusals + " times in a row)";
+            // Which process made NVIDIA App refuse, if it says so: watch its windows like a blocking one.
+            uint pid = CaptureLog.ProtectedPidSince(enableLogPos);
+            if (pid != 0)
+            {
+                blamedPid = pid;
+                EventWindow.WatchBlocker(pid);
+                what += ", it reports protected content from " + (CaptureBlockers.ProcessName(pid) ?? "a closed program") + " (PID " + pid + ")";
+            }
+            TimeSpan wait = NextCheck - DateTime.UtcNow;
+            string when = wait.TotalSeconds < 1 ? "at the next window switch"
+                : "at the next window switch, " + (wait.TotalSeconds < 90 ? Math.Ceiling(wait.TotalSeconds) + " seconds"
+                    : Math.Ceiling(wait.TotalMinutes) + " minutes") + " from now at the earliest";
+            Log(what + ", trying again " + when);
+        }
 
         public static void Signal(int reason)
         {
@@ -715,11 +811,16 @@ namespace IRG
             }
             if (state != Idle) return false; // NVIDIA App turning it off again after a try: wait for the next event
             SetState(Pending);
-            if (DateTime.UtcNow - lastEnabled < RefusedWindow)
+            // A window that blocks screen capture explains it: not a refusal, Check waits for that window.
+            if (CaptureBlockers.Find() != null) return true;
+            TimeSpan on = DateTime.UtcNow - lastEnabled;
+            if (on < RefusedWindow)
             {
-                Log("NVIDIA App turned Instant Replay off again, trying again at the next window switch");
+                Refused("NVIDIA App turned Instant Replay off again");
                 return false;
             }
+            if (on < StableTime) Refused("NVIDIA App turned Instant Replay off again within 10 minutes");
+            else refusals = 0;
             return true;
         }
 
@@ -748,7 +849,7 @@ namespace IRG
             }
             EventWindow.WatchBlocker(0);
 
-            nextCheck = DateTime.UtcNow + MinInterval;
+            lastCheck = DateTime.UtcNow;
             using (McpSession mcp = new McpSession(url))
             {
                 Status s = mcp.GetStatus();
@@ -769,6 +870,7 @@ namespace IRG
                     return;
                 }
 
+                enableLogPos = CaptureLog.Length();
                 try { mcp.EnableInstantReplay(); }
                 catch (McpException e)
                 {
@@ -789,7 +891,7 @@ namespace IRG
                 }
                 else
                 {
-                    Note("Instant Replay is off and NVIDIA App didn't keep it on, trying again at the next window switch");
+                    Refused("Instant Replay is off and NVIDIA App didn't keep it on");
                     SetState(Pending);
                 }
             }
@@ -823,7 +925,7 @@ namespace IRG
                 while (true)
                 {
                     int timeout = Timeout.Infinite;
-                    if (retryDue) timeout = (int)Math.Max(0, Math.Min(int.MaxValue, (nextCheck - DateTime.UtcNow).TotalMilliseconds));
+                    if (retryDue) timeout = (int)Math.Max(0, Math.Min(int.MaxValue, (NextCheck - DateTime.UtcNow).TotalMilliseconds));
                     int which = WaitHandle.WaitAny(handles, timeout);
                     if (stop) break;
 
@@ -847,11 +949,16 @@ namespace IRG
                     int r;
                     lock (sync) { r = reasons; reasons = 0; }
                     if (regEvent && OnRegistryChanged()) ask = true;
-                    if ((r & WakeRecheck) != 0) ask = true;
+                    // Unlock, resume or NVIDIA App starting may have fixed what made it refuse: try soon again.
+                    if ((r & WakeRecheck) != 0) { ask = true; refusals = 0; }
                     if ((r & WakeRetry) != 0 && state == Pending) ask = true;
                     if (!ask) continue;
 
-                    if (DateTime.UtcNow < nextCheck) { retryDue = true; continue; }
+                    // The program NVIDIA App blamed has closed or hidden all its windows (or exited):
+                    // try again soon, not after the long pause.
+                    if (blamedPid != 0 && !CaptureBlockers.HasVisibleWindow(blamedPid)) { blamedPid = 0; refusals = 0; }
+
+                    if (DateTime.UtcNow < NextCheck) { retryDue = true; continue; }
                     retryDue = false;
                     try { Check(false); }
                     catch (Exception e) { Log("Error: " + e.Message); SetState(Pending); }
@@ -870,6 +977,30 @@ namespace IRG
                 EventWindow.Stop();
                 if (key != null) { key.Close(); key = null; }
             }
+        }
+    }
+
+    // The scheduled task starts conhost.exe --headless, which starts PowerShell. Stop-ScheduledTask
+    // (and End in Task Scheduler) only ends conhost.exe, so the script leaves together with it.
+    public static class ParentWatch
+    {
+        public static void ExitWith(int parentPid)
+        {
+            System.Diagnostics.Process parent;
+            try
+            {
+                parent = System.Diagnostics.Process.GetProcessById(parentPid);
+                if (parent.StartTime > System.Diagnostics.Process.GetCurrentProcess().StartTime) parent = null; // PID reused
+            }
+            catch { parent = null; }
+            Thread t = new Thread(delegate ()
+            {
+                if (parent != null) parent.WaitForExit();
+                try { Watcher.Stop(); } catch { }
+                Environment.Exit(0);
+            });
+            t.IsBackground = true;
+            t.Start();
         }
     }
 }
@@ -1030,6 +1161,12 @@ if ($Run) {
     if (-not $created) {
         Write-Host 'Another copy of this script is already running.'
         return
+    }
+
+    # Stop-ScheduledTask only ends the conhost.exe the task started: leave together with it.
+    $parentId = (Get-CimInstance Win32_Process -Filter "ProcessId = $PID" -ErrorAction SilentlyContinue).ParentProcessId
+    if ($parentId -and (Get-Process -Id $parentId -ErrorAction SilentlyContinue).ProcessName -eq 'conhost') {
+        [IRG.ParentWatch]::ExitWith($parentId)
     }
 
     try {
