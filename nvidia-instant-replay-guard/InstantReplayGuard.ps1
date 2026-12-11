@@ -33,6 +33,7 @@ $McpUrlGiven = $PSBoundParameters.ContainsKey('McpUrl')
 $TaskName   = 'InstantReplayGuard'
 $InstallDir = Join-Path $env:LOCALAPPDATA 'InstantReplayGuard'
 $Installed  = Join-Path $InstallDir 'InstantReplayGuard.ps1'
+$Launcher   = Join-Path $InstallDir 'InstantReplayGuard.exe'
 $ConfigPath = Join-Path $InstallDir 'config.json'
 $StatusPath = Join-Path $InstallDir 'status.txt'
 
@@ -1171,8 +1172,8 @@ namespace IRG
         }
     }
 
-    // The scheduled task starts conhost.exe --headless, which starts PowerShell. Stop-ScheduledTask
-    // (and End in Task Scheduler) only ends conhost.exe, so the script leaves together with it.
+    // Without the launcher exe, the scheduled task starts conhost.exe --headless, which starts PowerShell.
+    // Stop-ScheduledTask (and End in Task Scheduler) only ends conhost.exe, so the script leaves with it.
     public static class ParentWatch
     {
         public static void ExitWith(int parentPid)
@@ -1248,6 +1249,10 @@ function Stop-Background {
     Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*InstantReplayGuard.ps1*-Run*' } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    # Wait for the launcher to exit, so its file can be replaced or deleted.
+    Get-Process -Name 'InstantReplayGuard' -ErrorAction SilentlyContinue | ForEach-Object {
+        try { $_.Kill(); $_.WaitForExit(5000) | Out-Null } catch { }
+    }
 }
 
 function Remove-Task {
@@ -1280,6 +1285,67 @@ function Write-Uninstaller {
     [IO.File]::WriteAllText((Join-Path $InstallDir 'Uninstall.cmd'), (($lines -join "`r`n") + "`r`n"))
 }
 
+# InstantReplayGuard.exe in the install folder runs the installed script inside its own process, so Task
+# Manager shows "NVIDIA Instant Replay Guard" instead of Windows PowerShell. It is compiled here instead of
+# shipped, so there is no downloaded program to unblock. Returns $false when it can't be built or
+# Windows doesn't let it run (Smart App Control blocks unsigned programs): the task then starts
+# PowerShell directly.
+function New-Launcher {
+    $source = @'
+using System;
+using System.IO;
+using System.Management.Automation;
+using System.Management.Automation.Runspaces;
+using System.Threading;
+
+[assembly: System.Reflection.AssemblyTitle("NVIDIA Instant Replay Guard")]
+[assembly: System.Reflection.AssemblyProduct("NVIDIA Instant Replay Guard")]
+
+public static class Launcher
+{
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        // Setup checks that Windows lets this program run.
+        if (args.Length > 0 && args[0] == "--check") return 0;
+        try
+        {
+            // Like powershell.exe -ExecutionPolicy Bypass -File <script> -Run
+            string script = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "InstantReplayGuard.ps1");
+            InitialSessionState state = InitialSessionState.CreateDefault();
+            state.ExecutionPolicy = Microsoft.PowerShell.ExecutionPolicy.Bypass;
+            using (Runspace runspace = RunspaceFactory.CreateRunspace(state))
+            {
+                runspace.ApartmentState = ApartmentState.STA;
+                runspace.ThreadOptions = PSThreadOptions.UseCurrentThread;
+                runspace.Open();
+                using (PowerShell ps = PowerShell.Create())
+                {
+                    ps.Runspace = runspace;
+                    ps.AddCommand(script).AddParameter("Run");
+                    ps.Invoke();
+                    return ps.HadErrors ? 1 : 0;
+                }
+            }
+        }
+        catch
+        {
+            return 1;
+        }
+    }
+}
+'@
+    try {
+        Add-Type -TypeDefinition $source -OutputAssembly $Launcher -OutputType WindowsApplication `
+            -ReferencedAssemblies ([psobject].Assembly.Location) -ErrorAction Stop
+        $check = Start-Process -FilePath $Launcher -ArgumentList '--check' -PassThru -Wait -ErrorAction Stop
+        if ($check.ExitCode -eq 0) { return $true }
+    }
+    catch { }
+    Remove-Item $Launcher -Force -ErrorAction SilentlyContinue
+    return $false
+}
+
 function Install-Watcher([string]$url) {
     Remove-Task
 
@@ -1294,9 +1360,14 @@ function Install-Watcher([string]$url) {
     # computer name, or after the account was renamed.
     $user      = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 
-    # conhost --headless keeps the window hidden even when Windows Terminal is the default terminal.
-    $psArgs    = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Installed`" -Run"
-    $action    = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe $psArgs"
+    if (New-Launcher) {
+        $action = New-ScheduledTaskAction -Execute $Launcher
+    }
+    else {
+        # conhost --headless keeps the window hidden even when Windows Terminal is the default terminal.
+        $psArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Installed`" -Run"
+        $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe $psArgs"
+    }
     $trigger   = New-ScheduledTaskTrigger -AtLogOn -User $user
     $settings  = New-ScheduledTaskSettingsSet `
         -ExecutionTimeLimit ([TimeSpan]::Zero) `

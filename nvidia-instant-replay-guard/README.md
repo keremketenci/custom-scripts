@@ -43,6 +43,7 @@ Done. From now on Instant Replay is turned back on whenever NVIDIA App turns it 
 The install folder `%LOCALAPPDATA%\InstantReplayGuard` has everything the background task needs:
 
 - `InstantReplayGuard.ps1`: the copy the scheduled task runs
+- `InstantReplayGuard.exe`: starts that copy, so Task Manager shows it as NVIDIA Instant Replay Guard
 - `Uninstall.cmd`: removes it again
 - `config.json`, `status.txt`: settings and what the task is doing right now
 - `user-off`: only while Instant Replay is turned off by hand
@@ -101,7 +102,8 @@ The script uses embedded C# compiled at runtime with `Add-Type`:
 - **Why it was turned off:** on each change it reads the new lines of NVIDIA App's capture log (`C:\ProgramData\NVIDIA Corporation\ShadowPlay\CaptureCore.log`). `cmd: (IR_STOP)` means turned off by hand. `IsDVRDisableRequired YES : err(121:0)` with `Protected Content is running by PID ...` means protected content; the script then watches that program's windows the same way. Another error code (e.g. `104:505`) means its capture failed; twice within two minutes, the capture is stuck.
 - **Restarting a stuck capture:** it ends NVIDIA App's capture process (the `nvcontainer.exe` that runs the `SPUser` plugins) and the `NVIDIA Overlay.exe` processes of your session. NVIDIA App starts the capture process again within a second, then the script starts the overlay again.
 - **Trying again:** only while Instant Replay is off, window hooks (`SetWinEventHook`) report window switches and minimizing. A hidden window receives unlock, resume from sleep and display change messages, and a file watcher sees NVIDIA App writing `server.json` when its MCP server starts (e.g. at logon, when it wasn't reachable yet).
-- The scheduled task runs the script at logon as your user, through `conhost.exe --headless`, so no window is shown, even when Windows Terminal is the default terminal. The task has no time limit and restarts if the script fails. Stopping the task (`Stop-ScheduledTask` or **End** in Task Scheduler) ends `conhost.exe`, and the script exits together with it.
+- The scheduled task starts `InstantReplayGuard.exe` at logon as your user. Setup compiles this small program into the install folder; it runs the installed script inside its own process, without a window, so Task Manager shows the script as **NVIDIA Instant Replay Guard** (Processes tab, under Background processes) with its own memory and CPU use. The task has no time limit and restarts if the script fails. Stopping the task (`Stop-ScheduledTask` or **End** in Task Scheduler) ends it.
+- If Windows doesn't let that program run (Smart App Control blocks unsigned programs), setup notices and the task runs the script through `conhost.exe --headless powershell.exe` instead, so no window is shown either. Task Manager then shows it as Windows PowerShell. Stopping the task then ends `conhost.exe`, and the script exits together with it.
 
 If a future NVIDIA App version renames the registry value, the script still works: it then asks NVIDIA App on every change of that registry key instead.
 

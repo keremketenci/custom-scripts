@@ -100,7 +100,8 @@ The script uses the Windows Core Audio API (embedded C# compiled at runtime with
 - At startup it sets everything back once, since whatever changed while it wasn't running (e.g. during boot) wasn't done through it.
 - A device is found by its Windows device ID, or by its exact name if the ID changed (e.g. a USB headset plugged into another port).
 - The default device is set the same way the Sound control panel does it: *Default device* sets the console and multimedia roles, *Default communication device* the communications role.
-- The scheduled task runs the script at logon as your user, through `conhost.exe --headless`, so no window is shown, even when Windows Terminal is the default terminal. The task has no time limit and restarts if the script fails.
+- The scheduled task starts `DefaultAudioDeviceGuard.exe` at logon as your user. Setup compiles this small program into the install folder; it runs the installed script inside its own process, without a window, so Task Manager shows the script as **Default Audio Device Guard** (Processes tab, under Background processes) with its own memory and CPU use. The task has no time limit and restarts if the script fails.
+- If Windows doesn't let that program run (Smart App Control blocks unsigned programs), setup notices and the task runs the script through `conhost.exe --headless powershell.exe` instead, so no window is shown either. Task Manager then shows it as Windows PowerShell.
 
 Settings are stored in `%LOCALAPPDATA%\DefaultAudioDeviceGuard\config.json`, and updated when you change a default yourself.
 

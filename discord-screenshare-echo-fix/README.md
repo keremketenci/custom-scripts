@@ -56,7 +56,8 @@ The script uses the Windows Core Audio API (embedded C# compiled at runtime with
 
     It registers for new audio session notifications on the selected devices, and for device added, removed or state changed notifications. The second kind lets it pick up a headset that is plugged in later, or a virtual device that loads late during startup.
     When Windows reports an event, it checks the selected devices and mutes any unmuted session that belongs to a Discord* process. While nothing happens, the thread just waits.
-    The scheduled task runs the script at logon as your user, through conhost.exe --headless, so no window is shown, even when Windows Terminal is the default terminal. The task has no time limit and restarts if the script fails.
+    The scheduled task starts DiscordScreenShareEchoFix.exe at logon as your user. Setup compiles this small program into the install folder; it runs the installed script inside its own process, without a window, so Task Manager shows the script as Discord Screen Share Echo Fix (Processes tab, under Background processes) with its own memory and CPU use. The task has no time limit and restarts if the script fails.
+    If Windows doesn't let that program run (Smart App Control blocks unsigned programs), setup notices and the task runs the script through conhost.exe --headless powershell.exe instead, so no window is shown either. Task Manager then shows it as Windows PowerShell.
 
 Settings are stored in %LOCALAPPDATA%\DiscordScreenShareEchoFix\config.json.
 Troubleshooting
