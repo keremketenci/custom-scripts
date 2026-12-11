@@ -364,34 +364,62 @@ namespace IRG
         }
     }
 
-    // NVIDIA App's capture log names the process whose protected content made it turn Instant Replay
-    // off ("Protected Content is running by PID: 1234"), also when that isn't a window it can see
-    // (e.g. DRM video in a browser). Only read after NVIDIA App refused, from where it was before.
+    // NVIDIA App's capture log says why Instant Replay stopped:
+    //   cmd: (IR_STOP) controller: (OSCUI)            turned off by hand (Alt+Shift+F10, the overlay)
+    //   IsDVRDisableRequired YES : err(121:0)         protected content, with "Protected Content is
+    //                                                 running by PID: 1234" (also DRM video no window shows)
+    //   IsDVRDisableRequired YES : err(104:505) + NVFBC_ERROR_DRIVER_FAILURE
+    //                                                 its screen capture got stuck; it then keeps turning
+    //                                                 Instant Replay on and off by itself until its
+    //                                                 processes restart
+    // Only the part written since a known position is read.
     public static class CaptureLog
     {
+        public const int ReasonUnknown = 0, ReasonUser = 1, ReasonProtected = 2, ReasonCaptureFailed = 3;
+
         static readonly string Path = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             @"NVIDIA Corporation\ShadowPlay\CaptureCore.log");
         static readonly System.Text.RegularExpressions.Regex Pid =
             new System.Text.RegularExpressions.Regex(@"Protected Content is running by PID: (\d+)");
+        static readonly System.Text.RegularExpressions.Regex Stop =
+            new System.Text.RegularExpressions.Regex(@"cmd: \(IR_STOP\)|IsDVRDisableRequired YES : err\((\d+):");
 
         public static long Length()
         {
             try { return new FileInfo(Path).Length; } catch { return -1; }
         }
 
-        // The last process NVIDIA App blamed since the log had this length, or 0.
-        public static uint ProtectedPidSince(long from)
+        // What was written since the log had this length ("" if unknown).
+        public static string TextSince(long from)
         {
-            if (from < 0) return 0;
+            if (from < 0) return "";
             string text = Read(Path, from);
-            if (text == null)
-            {
-                // NVIDIA App started a new log meanwhile (CaptureCore.old is the previous one).
-                text = (Read(System.IO.Path.ChangeExtension(Path, ".old"), from) ?? "") + (Read(Path, 0) ?? "");
-            }
+            // NVIDIA App started a new log meanwhile (CaptureCore.old is the previous one).
+            if (text == null) text = (Read(System.IO.Path.ChangeExtension(Path, ".old"), from) ?? "") + (Read(Path, 0) ?? "");
+            return text;
+        }
+
+        // The last process NVIDIA App blamed in this text, or 0.
+        public static uint ProtectedPid(string text)
+        {
             System.Text.RegularExpressions.MatchCollection m = Pid.Matches(text);
             uint pid;
             return m.Count > 0 && uint.TryParse(m[m.Count - 1].Groups[1].Value, out pid) ? pid : 0;
+        }
+
+        // Why Instant Replay stopped last in this text.
+        public static int Reason(string text)
+        {
+            System.Text.RegularExpressions.MatchCollection m = Stop.Matches(text);
+            if (m.Count == 0) return ReasonUnknown;
+            System.Text.RegularExpressions.Match last = m[m.Count - 1];
+            if (!last.Groups[1].Success) return ReasonUser;
+            return last.Groups[1].Value == "121" ? ReasonProtected : ReasonCaptureFailed;
+        }
+
+        public static bool DriverFailure(string text)
+        {
+            return text.Contains("NVFBC_ERROR_DRIVER_FAILURE") || text.Contains("NVFBC_ERROR_NVAPI_FAILURE");
         }
 
         // From the given position to the end (at most the last 1 MB), or null if the file is shorter.
@@ -407,6 +435,71 @@ namespace IRG
                 }
             }
             catch { return ""; }
+        }
+    }
+
+    // Restarts NVIDIA App's capture process (the nvcontainer.exe that runs the SPUser plugins) and its
+    // overlay, the same as turning the In-Game Overlay off and on. Fixes a stuck screen capture.
+    // Both run as the user, so no admin rights are needed. NVIDIA App restarts the capture process
+    // by itself within a second; the overlay has to be started again.
+    public static class NvRestart
+    {
+        public static string Run()
+        {
+            int session = System.Diagnostics.Process.GetCurrentProcess().SessionId;
+            string overlay = null;
+            foreach (System.Diagnostics.Process p in System.Diagnostics.Process.GetProcessesByName("NVIDIA Overlay"))
+            {
+                using (p)
+                {
+                    if (p.SessionId != session) continue;
+                    try { if (overlay == null) overlay = p.MainModule.FileName; } catch { }
+                    try { p.Kill(); } catch { }
+                }
+            }
+            if (overlay == null)
+                overlay = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                    @"NVIDIA Corporation\NVIDIA App\CEF\NVIDIA Overlay.exe");
+
+            uint old = CaptureProcess(session);
+            if (old != 0)
+            {
+                try { using (System.Diagnostics.Process p = System.Diagnostics.Process.GetProcessById((int)old)) p.Kill(); } catch { }
+                DateTime until = DateTime.UtcNow.AddSeconds(15);
+                uint now;
+                while (((now = CaptureProcess(session)) == 0 || now == old) && DateTime.UtcNow < until) Thread.Sleep(250);
+                if (now == 0 || now == old) return "NVIDIA App didn't start its capture process again";
+            }
+
+            if (!File.Exists(overlay)) return "Restarted NVIDIA App's capture process, but its overlay wasn't found at " + overlay;
+            System.Diagnostics.ProcessStartInfo si = new System.Diagnostics.ProcessStartInfo(overlay);
+            si.WorkingDirectory = System.IO.Path.GetDirectoryName(overlay);
+            si.UseShellExecute = true;
+            try { System.Diagnostics.Process.Start(si).Dispose(); }
+            catch (Exception e) { return "Restarted NVIDIA App's capture process, but its overlay didn't start: " + e.Message; }
+            return null;
+        }
+
+        static uint CaptureProcess(int session)
+        {
+            try
+            {
+                using (System.Management.ManagementObjectSearcher s = new System.Management.ManagementObjectSearcher(
+                    "SELECT ProcessId, SessionId, CommandLine FROM Win32_Process WHERE Name = 'nvcontainer.exe'"))
+                {
+                    foreach (System.Management.ManagementObject o in s.Get())
+                    {
+                        using (o)
+                        {
+                            string cmd = o["CommandLine"] as string;
+                            if (cmd != null && cmd.IndexOf("SPUser", StringComparison.OrdinalIgnoreCase) >= 0 && Convert.ToInt32(o["SessionId"]) == session)
+                                return Convert.ToUInt32(o["ProcessId"]);
+                        }
+                    }
+                }
+            }
+            catch { }
+            return 0;
         }
     }
 
@@ -604,16 +697,19 @@ namespace IRG
     //               nothing is sent to NVIDIA App; otherwise it tries to turn Instant Replay on
     //               (at most every 10 seconds, less often while NVIDIA App keeps turning it off again).
     //   OverlayOff: the In-Game Overlay is turned off in NVIDIA App. Instant Replay is left alone.
+    //   UserOff:    Instant Replay was turned off by hand (NVIDIA App's capture log says so). It is
+    //               left off, also after a restart, until it is turned on again.
     public static class Watcher
     {
         public const int WakeRecheck = 1;   // startup, unlock, resume, NVIDIA App started: check in any state
         public const int WakeRetry = 2;     // window switch, minimize, display change: only while Pending
 
-        const int Idle = 0, Pending = 1, OverlayOff = 2;
+        const int Idle = 0, Pending = 1, OverlayOff = 2, UserOff = 3;
         static readonly string[] StateText = {
             "Instant Replay is on, waiting for it to be turned off",
             "Instant Replay is off, turning it back on at the next window switch, unlock or resume",
-            "The In-Game Overlay is turned off in NVIDIA App, Instant Replay is left alone"
+            "The In-Game Overlay is turned off in NVIDIA App, Instant Replay is left alone",
+            "Instant Replay was turned off by hand, leaving it off until it is turned on again"
         };
 
         static readonly TimeSpan MinInterval = TimeSpan.FromSeconds(10);
@@ -629,6 +725,10 @@ namespace IRG
         static readonly TimeSpan RefusedWindow = TimeSpan.FromSeconds(60);
         // Turned off again within this time: counts as a refusal too. Staying on longer resets the count.
         static readonly TimeSpan StableTime = TimeSpan.FromMinutes(10);
+        // NVIDIA App's screen capture is stuck when it stops Instant Replay for a capture error twice
+        // within this time. Its processes are restarted at most once per RestartInterval.
+        static readonly TimeSpan StuckWindow = TimeSpan.FromMinutes(2);
+        static readonly TimeSpan RestartInterval = TimeSpan.FromMinutes(15);
 
         static readonly AutoResetEvent wake = new AutoResetEvent(false);
         static readonly AutoResetEvent regChanged = new AutoResetEvent(false);
@@ -640,7 +740,11 @@ namespace IRG
         static int reasons, state = -1, lastReplay = -1, lastOverlay = -1, refusals;
         static DateTime lastCheck = DateTime.MinValue, lastEnabled = DateTime.MinValue, stateSince;
         static long enableLogPos = -1;   // length of NVIDIA App's capture log before the last try
+        static long logPos = -1;         // how much of the capture log was read
         static uint blamedPid;            // the process NVIDIA App blamed for the last refusal
+        static readonly List<DateTime> captureErrors = new List<DateTime>();
+        static bool driverFailure;
+        static DateTime lastRestart = DateTime.MinValue;
         static string lastNote;
         static volatile bool stop;
         static Thread thread;
@@ -659,7 +763,8 @@ namespace IRG
             refusals++;
             if (refusals > 1) what += " (" + refusals + " times in a row)";
             // Which process made NVIDIA App refuse, if it says so: watch its windows like a blocking one.
-            uint pid = CaptureLog.ProtectedPidSince(enableLogPos);
+            string text = CaptureLog.TextSince(enableLogPos);
+            uint pid = CaptureLog.ProtectedPid(text);
             if (pid != 0)
             {
                 blamedPid = pid;
@@ -671,6 +776,52 @@ namespace IRG
                 : "at the next window switch, " + (wait.TotalSeconds < 90 ? Math.Ceiling(wait.TotalSeconds) + " seconds"
                     : Math.Ceiling(wait.TotalMinutes) + " minutes") + " from now at the earliest";
             Log(what + ", trying again " + when);
+        }
+
+        // NVIDIA App stopped Instant Replay because its screen capture failed. Twice within a short
+        // time (with a driver failure) means it is stuck: it then turns Instant Replay on and off by
+        // itself until its processes restart, so restart them like turning the overlay off and on does.
+        static void CaptureError(string text)
+        {
+            DateTime now = DateTime.UtcNow;
+            captureErrors.Add(now);
+            captureErrors.RemoveAll(delegate (DateTime t) { return now - t > StuckWindow; });
+            if (CaptureLog.DriverFailure(text)) driverFailure = true;
+            if (captureErrors.Count < 2 || !driverFailure) return;
+            if (now - lastRestart < RestartInterval)
+            {
+                Note("NVIDIA App's screen capture is still stuck. If it lasts, restart the PC");
+                return;
+            }
+            lastRestart = now;
+            captureErrors.Clear();
+            driverFailure = false;
+            Log("NVIDIA App's screen capture is stuck (driver failure), restarting its capture and overlay processes");
+            string error = NvRestart.Run();
+            if (error != null) Log(error);
+            else Log("Restarted NVIDIA App's capture and overlay processes");
+            refusals = 0;
+            lastCheck = DateTime.MinValue;
+            Signal(WakeRecheck);
+        }
+
+        // Turned off by hand: remembered in the install folder, so a restart doesn't turn it on again.
+        static string UserOffPath { get { return statusPath == null ? null : Path.Combine(Path.GetDirectoryName(statusPath), "user-off"); } }
+        static bool userOffMemory;
+
+        static bool IsUserOff()
+        {
+            string f = UserOffPath;
+            return f != null ? File.Exists(f) : userOffMemory;
+        }
+
+        static void SetUserOff(bool on)
+        {
+            userOffMemory = on;
+            string f = UserOffPath;
+            if (f == null) return;
+            try { if (on) File.WriteAllText(f, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")); else if (File.Exists(f)) File.Delete(f); }
+            catch { }
         }
 
         public static void Signal(int reason)
@@ -800,15 +951,31 @@ namespace IRG
                 Log("The In-Game Overlay was turned on again");
                 return true;
             }
+            // What NVIDIA App's capture log says since the last change.
+            string text = CaptureLog.TextSince(logPos);
+            logPos = CaptureLog.Length();
+
             if (state == OverlayOff || !replayChanged) return false;  // another NVIDIA setting changed
             if (replay == -1) return true;                            // value gone: ask NVIDIA App
 
             if (replay == 1)
             {
                 if (state != Idle) Log("Instant Replay is on again");
+                SetUserOff(false);
                 SetState(Idle);
                 return false;
             }
+
+            int reason = CaptureLog.Reason(text);
+            if (reason == CaptureLog.ReasonUser)
+            {
+                Log("Instant Replay was turned off by hand (Alt+Shift+F10 or the overlay), leaving it off until it is turned on again");
+                SetUserOff(true);
+                EventWindow.WatchBlocker(0);
+                SetState(UserOff);
+                return false;
+            }
+            if (reason == CaptureLog.ReasonCaptureFailed) CaptureError(text);
             if (state != Idle) return false; // NVIDIA App turning it off again after a try: wait for the next event
             SetState(Pending);
             // A window that blocks screen capture explains it: not a refusal, Check waits for that window.
@@ -835,9 +1002,17 @@ namespace IRG
                 return;
             }
 
+            int replay = NvRegistry.Read(key, NvRegistry.ReplayValue);
+            if (replay != 1 && IsUserOff())
+            {
+                if (report || state != UserOff) Log("Instant Replay was turned off by hand, leaving it off until it is turned on again");
+                SetState(UserOff);
+                return;
+            }
+            if (replay == 1) SetUserOff(false);
+
             // NVIDIA App won't keep Instant Replay on while such a window is open. Asking anyway
             // only flashes its "Instant Replay on / off" notifications, so wait until it is gone.
-            int replay = NvRegistry.Read(key, NvRegistry.ReplayValue);
             uint blockerPid = 0;
             string blocker = replay == 1 ? null : CaptureBlockers.Find(out blockerPid);
             if (blocker != null)
@@ -893,6 +1068,8 @@ namespace IRG
                 {
                     Refused("Instant Replay is off and NVIDIA App didn't keep it on");
                     SetState(Pending);
+                    string text = CaptureLog.TextSince(enableLogPos);
+                    if (CaptureLog.Reason(text) == CaptureLog.ReasonCaptureFailed) CaptureError(text);
                 }
             }
         }
@@ -902,7 +1079,7 @@ namespace IRG
         {
             url = mcpUrl;
             key = NvRegistry.Open();
-            try { state = Pending; Check(true); }
+            try { state = Pending; SetUserOff(false); Check(true); }
             finally { if (key != null) key.Close(); key = null; }
         }
 
@@ -914,6 +1091,7 @@ namespace IRG
                 if (key == null) Log("NVIDIA's settings are not in the registry yet, watching window switches, unlock and resume only");
                 lastReplay = NvRegistry.Read(key, NvRegistry.ReplayValue);
                 lastOverlay = NvRegistry.Read(key, NvRegistry.OverlayValue);
+                logPos = CaptureLog.Length();
                 ArmRegistry();
                 EventWindow.Start();
                 WatchServerFile();
@@ -950,7 +1128,7 @@ namespace IRG
                     lock (sync) { r = reasons; reasons = 0; }
                     if (regEvent && OnRegistryChanged()) ask = true;
                     // Unlock, resume or NVIDIA App starting may have fixed what made it refuse: try soon again.
-                    if ((r & WakeRecheck) != 0) { ask = true; refusals = 0; }
+                    if ((r & WakeRecheck) != 0 && state != UserOff) { ask = true; refusals = 0; }
                     if ((r & WakeRetry) != 0 && state == Pending) ask = true;
                     if (!ask) continue;
 
@@ -968,6 +1146,7 @@ namespace IRG
                     if (regChanged.WaitOne(0)) ArmRegistry();
                     lastReplay = NvRegistry.Read(key, NvRegistry.ReplayValue);
                     lastOverlay = NvRegistry.Read(key, NvRegistry.OverlayValue);
+                    logPos = CaptureLog.Length();
                 }
             }
             catch (Exception e) { Log("Watcher stopped: " + e.Message); }
@@ -1009,7 +1188,7 @@ namespace IRG
 # Compile only once per PowerShell session. If you replace this file with a newer version,
 # open a new PowerShell window so the updated C# code is compiled.
 if (-not ('IRG.Watcher' -as [type])) {
-    Add-Type -TypeDefinition $src -Language CSharp -ReferencedAssemblies 'System.Web.Extensions'
+    Add-Type -TypeDefinition $src -Language CSharp -ReferencedAssemblies 'System.Web.Extensions', 'System.Management'
 }
 
 # The MCP server address: -McpUrl if given, else the one saved by the setup.
@@ -1150,6 +1329,8 @@ if ($Status) {
 }
 
 if ($Once) {
+    # Asking to turn it on overrides "turned off by hand" (the background task sees it turning on).
+    Remove-Item (Join-Path $InstallDir 'user-off') -ErrorAction SilentlyContinue
     [IRG.Watcher]::CheckOnce($url)
     return
 }

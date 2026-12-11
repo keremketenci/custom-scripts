@@ -6,7 +6,8 @@ NVIDIA App turns Instant Replay off on its own whenever a window that blocks scr
 
 - One file, no extra tools, nothing to install besides the script itself
 - Uses NVIDIA App's own local control interface (its MCP server), no clicking or key presses
-- Respects your choice: turning the In-Game Overlay off in NVIDIA App means "leave it alone"
+- Respects your choice: Instant Replay you turned off yourself (Alt+Shift+F10 or the overlay) stays off
+- Fixes NVIDIA App's screen capture when it gets stuck and keeps turning Instant Replay on and off
 - Runs hidden in the background and starts automatically at logon
 - Event driven: it waits for Windows and NVIDIA App to report a change instead of polling, so it uses no CPU while idle
 
@@ -44,6 +45,7 @@ The install folder `%LOCALAPPDATA%\InstantReplayGuard` has everything the backgr
 - `InstantReplayGuard.ps1`: the copy the scheduled task runs
 - `Uninstall.cmd`: removes it again
 - `config.json`, `status.txt`: settings and what the task is doing right now
+- `user-off`: only while Instant Replay is turned off by hand
 
 Keep the downloaded folder only if you want to run the setup again later.
 
@@ -56,17 +58,17 @@ NVIDIA App writes the Instant Replay setting to the registry, also when it turns
 3. If NVIDIA App doesn't keep it on anyway (it accepts the request but turns Instant Replay off again within a second, e.g. for protected (DRM) video in a browser), the script doesn't keep retrying. It reads which program NVIDIA App blames from NVIDIA App's own capture log and logs it. As soon as that program has closed or hidden all its windows, it turns Instant Replay on again within a few seconds. Otherwise it tries again when you **switch to another window**, **minimize** one, **unlock** your PC, **wake it from sleep**, **change the display setup** or **NVIDIA App starts**, at most once every 10 seconds. Each time NVIDIA App turns it off again (right away, or within 10 minutes), the pause doubles, up to 10 minutes. So if NVIDIA App keeps refusing for a long time (it can get stuck like that until the PC restarts), you don't get its "Instant Replay on / off" notifications every few seconds. Unlocking your PC, waking it from sleep and NVIDIA App starting again reset the pause.
 4. As soon as Instant Replay is on again, it stops listening to window events and only waits for the registry again.
 
+**NVIDIA App's screen capture got stuck.** Sometimes NVIDIA App's screen capture stops working (its log shows `NVFBC_ERROR_DRIVER_FAILURE`, e.g. after hours of use, a display change or a game start). NVIDIA App then keeps starting Instant Replay, failing and stopping it again by itself, so its "Instant Replay on / off" notifications flash until the PC restarts. When NVIDIA App stops Instant Replay for this twice within two minutes, the script restarts NVIDIA App's capture process and its overlay, the same as turning the In-Game Overlay off and on. That takes a few seconds and needs no admin rights. It does this at most once every 15 minutes; if the capture is still stuck after that, the log says so and a restart of the PC helps.
+
 It also checks once when it starts (at logon), when you unlock your PC and when it wakes from sleep.
 
 ## Turning Instant Replay off on purpose
 
-The script can't tell *why* Instant Replay was turned off: NVIDIA App writes the same setting for its own automatic switch-off, for **Alt+Shift+F10** and for the switch in the overlay (Alt+Z). So it turns it back on in all those cases, within about a second.
+Just turn it off as usual, with **Alt+Shift+F10** or the switch in the overlay (Alt+Z). NVIDIA App's capture log tells the script whether Instant Replay was turned off by hand or by NVIDIA App itself. Turned off by hand, it stays off, also after a restart, until you turn it on again. Then the script watches it as before.
 
-To keep Instant Replay off for a while, use one of these:
+Turning the **In-Game Overlay** off in NVIDIA App > Settings > Features also makes the script leave Instant Replay alone until you turn the overlay on again.
 
-- **Turn the In-Game Overlay off** in NVIDIA App > Settings > Features. The script sees that and leaves Instant Replay alone until you turn the overlay on again. (Instant Replay can't run without the overlay anyway.)
-- Stop the task until the next logon: `Stop-ScheduledTask InstantReplayGuard`
-- Uninstall it.
+If NVIDIA App's capture log can't be read (e.g. a future NVIDIA App version writes it elsewhere), the script can't tell the difference and turns Instant Replay back on in every case, as before. Then use the overlay setting, stop the task until the next logon (`Stop-ScheduledTask InstantReplayGuard`) or uninstall it.
 
 ## Uninstall
 
@@ -79,7 +81,7 @@ This removes the scheduled task and the installed files. Instant Replay stays as
 | Command | What it does |
 |---|---|
 | `-Status` | Shows what NVIDIA App reports, the registry values the task watches, and what the task is doing (with its recent log) |
-| `-Once` | Turns Instant Replay on once if it is off, then exits |
+| `-Once` | Turns Instant Replay on once if it is off (also when it was turned off by hand), then exits |
 | `-Run` | Background mode (what the scheduled task runs). Run it in a normal window to see the log |
 | `-McpUrl <url>` | NVIDIA App's MCP server address, if it isn't the default `http://127.0.0.1:13508/mcp`. Given to the setup, it is saved for the task |
 
@@ -96,7 +98,8 @@ The script uses embedded C# compiled at runtime with `Add-Type`:
 - **Controlling Instant Replay:** NVIDIA App runs a local [MCP](https://modelcontextprotocol.io) server at `http://127.0.0.1:13508/mcp` (only reachable from this PC). The script opens a session, reads `nvapp_overlay_get_status`, turns Instant Replay on with `nvapp_overlay_capture` (`toggle_instant_replay`, `enable: true`), reads the status again two seconds later to see if NVIDIA App kept it on, and closes the session. NVIDIA App allows only a few sessions at a time, so none is kept open. The script never turns Instant Replay off and never saves a clip.
 - **Noticing it was turned off:** NVIDIA App stores its settings in `HKCU\Software\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS`. The value `{1B1D3DAA-601D-49E5-8508-81736CA28C6D}` is 1 while Instant Replay is on and 0 while it is off, `IsShadowPlayEnabledUser` is 0 when the In-Game Overlay is turned off. The script asks Windows to signal it when that key changes (`RegNotifyChangeKeyValue`), so it doesn't read it over and over.
 - **Windows that block screen capture:** before asking NVIDIA App, it looks for a visible window with a display affinity set (`GetWindowDisplayAffinity`), the Windows feature these apps use to hide from screenshots and recordings. If there is one, it watches only that program's windows (`SetWinEventHook` for that process) to notice when they are closed or hidden.
-- **Protected content it can't see:** when NVIDIA App refuses anyway, the script reads the new lines of NVIDIA App's capture log (`C:\ProgramData\NVIDIA Corporation\ShadowPlay\CaptureCore.log`, `Protected Content is running by PID ...`) and watches that program's windows the same way.
+- **Why it was turned off:** on each change it reads the new lines of NVIDIA App's capture log (`C:\ProgramData\NVIDIA Corporation\ShadowPlay\CaptureCore.log`). `cmd: (IR_STOP)` means turned off by hand. `IsDVRDisableRequired YES : err(121:0)` with `Protected Content is running by PID ...` means protected content; the script then watches that program's windows the same way. Another error code together with `NVFBC_ERROR_DRIVER_FAILURE` means the capture is stuck.
+- **Restarting a stuck capture:** it ends NVIDIA App's capture process (the `nvcontainer.exe` that runs the `SPUser` plugins) and the `NVIDIA Overlay.exe` processes of your session. NVIDIA App starts the capture process again within a second, then the script starts the overlay again.
 - **Trying again:** only while Instant Replay is off, window hooks (`SetWinEventHook`) report window switches and minimizing. A hidden window receives unlock, resume from sleep and display change messages, and a file watcher sees NVIDIA App writing `server.json` when its MCP server starts (e.g. at logon, when it wasn't reachable yet).
 - The scheduled task runs the script at logon as your user, through `conhost.exe --headless`, so no window is shown, even when Windows Terminal is the default terminal. The task has no time limit and restarts if the script fails. Stopping the task (`Stop-ScheduledTask` or **End** in Task Scheduler) ends `conhost.exe`, and the script exits together with it.
 
@@ -105,10 +108,12 @@ If a future NVIDIA App version renames the registry value, the script still work
 ## Troubleshooting
 
 - **Check that it is running:** run `-Status` (see above). `Task: Running` and a `State:` line mean it works. The recent log shows what it did, e.g. `Instant Replay was off, turned it back on`.
-- **Watch it work:** stop the task with `Stop-ScheduledTask InstantReplayGuard`. Then run the installed script with `-Run` in a normal PowerShell window and press Alt+Shift+F10 to turn Instant Replay off. You should see `Instant Replay was off, turned it back on`. Open KeePassXC (or another app that blocks screen capture) and you should see `... waiting for it to be closed or hidden`. Close the window and start the task again with `Start-ScheduledTask InstantReplayGuard`.
+- **Watch it work:** stop the task with `Stop-ScheduledTask InstantReplayGuard`. Then run the installed script with `-Run` in a normal PowerShell window and press Alt+Shift+F10 to turn Instant Replay off. You should see `Instant Replay was turned off by hand ...`; press it again to turn it back on. Open KeePassXC (or another app that blocks screen capture) and you should see `... waiting for it to be closed or hidden`. Close the window and start the task again with `Start-ScheduledTask InstantReplayGuard`.
 - **`NVIDIA App is not running (or its MCP server is off)`:** start NVIDIA App, or update it if it is older than version 11. The task notices when it starts.
 - **`The In-Game Overlay is not running yet`:** NVIDIA App is running but the overlay isn't. Turn it on in NVIDIA App > Settings > Features > In-Game Overlay.
 - **It stays off and the log says a window of some program blocks screen capture:** that program has a window open, maybe minimized to the taskbar. Close it (or send it to the tray).
 - **The log says `NVIDIA App didn't keep it on ... it reports protected content from <program>`:** that program shows something NVIDIA App isn't allowed to record (e.g. DRM video). Close it or hide its windows, then Instant Replay comes back within a few seconds.
-- **The log says `NVIDIA App didn't keep it on (N times in a row)` without a program:** NVIDIA App itself won't keep Instant Replay running, e.g. because its capture got stuck. If it lasts, restart NVIDIA App or the PC. The script tries again less and less often, at most every 10 minutes.
+- **The log says `NVIDIA App didn't keep it on (N times in a row)` without a program:** NVIDIA App itself won't keep Instant Replay running. If it lasts, turn the In-Game Overlay off and on, or restart the PC. The script tries again less and less often, at most every 10 minutes.
+- **The log says `NVIDIA App's screen capture is still stuck`:** restarting NVIDIA App's processes didn't help this time. Restart the PC.
+- **It stays off and the log says `turned off by hand`, but you didn't:** another program that controls NVIDIA App (e.g. an AI assistant through its MCP server) turned it off. Turn it on again with Alt+Shift+F10 or run `-Once`.
 - **`Too many active sessions`:** other programs that use NVIDIA App's MCP server (e.g. an AI assistant) have used up its sessions. NVIDIA App frees them after a while; the script tries again at the next window switch.
