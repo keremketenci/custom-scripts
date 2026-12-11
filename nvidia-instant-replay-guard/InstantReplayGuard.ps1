@@ -368,10 +368,11 @@ namespace IRG
     //   cmd: (IR_STOP) controller: (OSCUI)            turned off by hand (Alt+Shift+F10, the overlay)
     //   IsDVRDisableRequired YES : err(121:0)         protected content, with "Protected Content is
     //                                                 running by PID: 1234" (also DRM video no window shows)
-    //   IsDVRDisableRequired YES : err(104:505) + NVFBC_ERROR_DRIVER_FAILURE
-    //                                                 its screen capture got stuck; it then keeps turning
-    //                                                 Instant Replay on and off by itself until its
-    //                                                 processes restart
+    //   IsDVRDisableRequired YES : err(104:505)       its screen capture failed (seen with
+    //                                                 NVFBC_ERROR_DRIVER_FAILURE, NVFBC_ERROR_INVALIDATED_SESSION
+    //                                                 and a video encoder that doesn't open). Stuck like that,
+    //                                                 it keeps turning Instant Replay on and off by itself
+    //                                                 until its processes restart
     // Only the part written since a known position is read.
     public static class CaptureLog
     {
@@ -417,9 +418,18 @@ namespace IRG
             return last.Groups[1].Value == "121" ? ReasonProtected : ReasonCaptureFailed;
         }
 
-        public static bool DriverFailure(string text)
+        static readonly System.Text.RegularExpressions.Regex NvfbcError =
+            new System.Text.RegularExpressions.Regex(@"NVFBC_ERROR_[A-Z_]+");
+
+        // What failed, for the log: the last NVFBC error, or the video encoder.
+        public static string FailureDetail(string text)
         {
-            return text.Contains("NVFBC_ERROR_DRIVER_FAILURE") || text.Contains("NVFBC_ERROR_NVAPI_FAILURE");
+            System.Text.RegularExpressions.MatchCollection m = NvfbcError.Matches(text);
+            for (int i = m.Count - 1; i >= 0; i--)
+                if (m[i].Value != "NVFBC_ERROR_NVAPI_FAILURE") return m[i].Value;
+            if (m.Count > 0) return m[m.Count - 1].Value;
+            if (text.Contains("nvEncOpenEncodeSession")) return "video encoder didn't open";
+            return null;
         }
 
         // From the given position to the end (at most the last 1 MB), or null if the file is shorter.
@@ -743,7 +753,7 @@ namespace IRG
         static long logPos = -1;         // how much of the capture log was read
         static uint blamedPid;            // the process NVIDIA App blamed for the last refusal
         static readonly List<DateTime> captureErrors = new List<DateTime>();
-        static bool driverFailure;
+        static string failureDetail;
         static DateTime lastRestart = DateTime.MinValue;
         static string lastNote;
         static volatile bool stop;
@@ -778,16 +788,18 @@ namespace IRG
             Log(what + ", trying again " + when);
         }
 
-        // NVIDIA App stopped Instant Replay because its screen capture failed. Twice within a short
-        // time (with a driver failure) means it is stuck: it then turns Instant Replay on and off by
-        // itself until its processes restart, so restart them like turning the overlay off and on does.
+        // NVIDIA App stopped Instant Replay because its screen capture failed (it gives up after about
+        // ten failed starts). Twice within a short time means it is stuck: it then turns Instant Replay
+        // on and off by itself until its processes restart, so restart them like turning the overlay
+        // off and on does.
         static void CaptureError(string text)
         {
             DateTime now = DateTime.UtcNow;
             captureErrors.Add(now);
             captureErrors.RemoveAll(delegate (DateTime t) { return now - t > StuckWindow; });
-            if (CaptureLog.DriverFailure(text)) driverFailure = true;
-            if (captureErrors.Count < 2 || !driverFailure) return;
+            string detail = CaptureLog.FailureDetail(text);
+            if (detail != null) failureDetail = detail;
+            if (captureErrors.Count < 2) return;
             if (now - lastRestart < RestartInterval)
             {
                 Note("NVIDIA App's screen capture is still stuck. If it lasts, restart the PC");
@@ -795,8 +807,8 @@ namespace IRG
             }
             lastRestart = now;
             captureErrors.Clear();
-            driverFailure = false;
-            Log("NVIDIA App's screen capture is stuck (driver failure), restarting its capture and overlay processes");
+            Log("NVIDIA App's screen capture is stuck" + (failureDetail != null ? " (" + failureDetail + ")" : "") + ", restarting its capture and overlay processes");
+            failureDetail = null;
             string error = NvRestart.Run();
             if (error != null) Log(error);
             else Log("Restarted NVIDIA App's capture and overlay processes");
