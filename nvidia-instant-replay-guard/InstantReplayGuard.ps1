@@ -756,6 +756,11 @@ namespace IRG
         static readonly List<DateTime> captureErrors = new List<DateTime>();
         static string failureDetail;
         static DateTime lastRestart = DateTime.MinValue;
+        // The overlay isn't running yet (e.g. right after a restart or at logon): ask again after 2 s,
+        // doubling up to MaxInterval. Only a status request, so no notifications.
+        static readonly TimeSpan NotReadyFirst = TimeSpan.FromSeconds(2);
+        static int notReady;
+        static DateTime notReadyRetry = DateTime.MaxValue;
         static string lastNote;
         static volatile bool stop;
         static Thread thread;
@@ -872,8 +877,32 @@ namespace IRG
             {
                 recent.Enqueue(line);
                 while (recent.Count > 30) recent.Dequeue();
+                AppendLog(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + s);
             }
             WriteStatus();
+        }
+
+        // guard.log in the install folder keeps the log across restarts of the task and the PC
+        // (status.txt only has the current run). Over 256 KB it becomes guard.old.log.
+        const long LogLimit = 256 * 1024;
+
+        static void AppendLog(string line)
+        {
+            if (statusPath == null) return;
+            try
+            {
+                string dir = Path.GetDirectoryName(statusPath);
+                string file = Path.Combine(dir, "guard.log");
+                FileInfo info = new FileInfo(file);
+                if (info.Exists && info.Length > LogLimit)
+                {
+                    string old = Path.Combine(dir, "guard.old.log");
+                    if (File.Exists(old)) File.Delete(old);
+                    File.Move(file, old);
+                }
+                File.AppendAllText(file, line + Environment.NewLine);
+            }
+            catch { }
         }
 
         // Logs a message that may repeat on every retry only once, until something else happens.
@@ -1046,10 +1075,21 @@ namespace IRG
                     if (!s.Reachable) Note("NVIDIA App is not running (or its MCP server is off), waiting for it to start");
                     else if (s.OverlayNotReady) Note("The In-Game Overlay is not running yet, waiting for it");
                     else Note("NVIDIA App: " + s.Error);
+                    if (s.OverlayNotReady)
+                    {
+                        // It usually starts within seconds: ask again soon instead of waiting for a
+                        // window switch (there is none while a game runs full screen).
+                        double wait = NotReadyFirst.TotalSeconds * Math.Pow(2, Math.Min(notReady, 16));
+                        notReadyRetry = DateTime.UtcNow + TimeSpan.FromSeconds(Math.Min(wait, MaxInterval.TotalSeconds));
+                        notReady++;
+                        lastCheck = DateTime.MinValue;   // nothing was turned on: no pause needed
+                    }
                     // Without NVIDIA App, the registry still says whether Instant Replay is on.
                     SetState(!s.OverlayNotReady && replay == 1 ? Idle : Pending);
                     return;
                 }
+                notReady = 0;
+                notReadyRetry = DateTime.MaxValue;
 
                 if (s.InstantReplay)
                 {
@@ -1115,16 +1155,19 @@ namespace IRG
                 WaitHandle[] handles = { wake, regChanged };
                 while (true)
                 {
-                    int timeout = Timeout.Infinite;
-                    if (retryDue) timeout = (int)Math.Max(0, Math.Min(int.MaxValue, (NextCheck - DateTime.UtcNow).TotalMilliseconds));
+                    DateTime due = retryDue ? NextCheck : DateTime.MaxValue;
+                    if (state == Pending && notReadyRetry < due) due = notReadyRetry;
+                    int timeout = due == DateTime.MaxValue ? Timeout.Infinite
+                        : (int)Math.Max(0, Math.Min(int.MaxValue, (due - DateTime.UtcNow).TotalMilliseconds));
                     int which = WaitHandle.WaitAny(handles, timeout);
                     if (stop) break;
 
                     bool regEvent = which == 1, ask = false;
                     if (which == WaitHandle.WaitTimeout)
                     {
-                        // A wake-up that came during the 10 second pause, run it now.
-                        retryDue = false;
+                        // A wake-up that came during the 10 second pause, or the overlay may be running now.
+                        if (DateTime.UtcNow >= notReadyRetry) notReadyRetry = DateTime.MaxValue;
+                        else retryDue = false;
                         ask = state == Pending;
                     }
                     else
